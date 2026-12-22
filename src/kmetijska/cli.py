@@ -7,7 +7,7 @@ import logging
 
 from dotenv import load_dotenv
 
-from kmetijska.config import DEFAULT_GEMINI_MODEL
+from kmetijska.config import DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_RPM
 from kmetijska.extractor import extract_new_offers, load_extractions_cache
 from kmetijska.gurs import enrich_geometries
 from kmetijska.ko import KoRegistry
@@ -40,6 +40,13 @@ def main(argv: list[str] | None = None) -> int:
     p_extract.add_argument("--max-extract", type=int, default=None, help="Cap PDFs per run")
     p_extract.add_argument("--retry-errors", action="store_true", help="Retry failed extractions")
     p_extract.add_argument("--model", default=DEFAULT_GEMINI_MODEL, help="Gemini model name")
+    p_extract.add_argument(
+        "--rpm",
+        type=float,
+        default=DEFAULT_GEMINI_RPM,
+        help="Max Gemini requests per minute (free-tier pacing)",
+    )
+    p_extract.add_argument("--max-workers", type=int, default=2, help="Concurrent worker threads")
 
     sub.add_parser("geometries", help="Fetch missing parcel geometries from GURS OGC API")
     sub.add_parser("publish", help="Generate data/active_offers.json and prune expired caches")
@@ -52,6 +59,13 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--max-extract", type=int, default=None, help="Cap PDFs per run")
     p_run.add_argument("--retry-errors", action="store_true", help="Retry failed extractions")
     p_run.add_argument("--model", default=DEFAULT_GEMINI_MODEL, help="Gemini model name")
+    p_run.add_argument(
+        "--rpm",
+        type=float,
+        default=DEFAULT_GEMINI_RPM,
+        help="Max Gemini requests per minute (free-tier pacing)",
+    )
+    p_run.add_argument("--max-workers", type=int, default=2, help="Concurrent worker threads")
     p_run.add_argument("--skip-extract", action="store_true", help="Skip Gemini PDF extraction")
     p_run.add_argument("--skip-geometries", action="store_true", help="Skip GURS geometry fetch")
 
@@ -69,6 +83,8 @@ def main(argv: list[str] | None = None) -> int:
             max_extract=args.max_extract,
             retry_errors=args.retry_errors,
             model=args.model,
+            rpm=args.rpm,
+            max_workers=args.max_workers,
         )
     elif args.command == "geometries":
         offers = load_offers_cache()
@@ -85,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
                 max_extract=args.max_extract,
                 retry_errors=args.retry_errors,
                 model=args.model,
+                rpm=args.rpm,
+                max_workers=args.max_workers,
             )
         else:
             extractions = load_extractions_cache()

@@ -34,9 +34,10 @@ BROWSER_HEADERS: dict[str, str] = {
 }
 
 DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+DEFAULT_GEMINI_RPM = float(os.getenv("GEMINI_RPM", "10"))
 MAX_INLINE_PDF_BYTES = 19 * 1024 * 1024  # Gemini inline Part limit is 20 MB
 
 LJUBLJANA_TZ = ZoneInfo("Europe/Ljubljana")
-CACHE_RETENTION_DAYS = 30
+CACHE_RETENTION_DAYS = 1
 GURS_NOT_FOUND_RETRY_DAYS = 14
 GURS_BATCH_SIZE = 25

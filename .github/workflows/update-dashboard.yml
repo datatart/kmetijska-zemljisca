@@ -11,6 +11,11 @@ on:
         required: false
         default: '100'
         type: string
+      rpm:
+        description: 'Max Gemini requests per minute (free-tier pacing)'
+        required: false
+        default: '10'
+        type: string
 
 concurrency:
   group: update-dashboard
@@ -19,6 +24,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     permissions:
       contents: write
 
@@ -42,7 +48,7 @@ jobs:
             echo "::warning::GEMINI_API_KEY secret is not set; skipping PDF extraction."
             uv run kmetijska run --skip-extract
           else
-            uv run kmetijska run --max-extract "${{ inputs.max_extract || '100' }}"
+            uv run kmetijska run --max-extract "${{ inputs.max_extract || '100' }}" --rpm "${{ inputs.rpm || '10' }}"
           fi
 
       - name: Commit and push updated data

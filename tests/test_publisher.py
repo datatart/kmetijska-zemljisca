@@ -109,7 +109,7 @@ def test_prune_caches_drops_old_offers_and_orphans() -> None:
             id="new",
             title="New",
             detail_url="https://example.com/1",
-            valid_until="2026-12-20",
+            valid_until="2026-12-21",
             html_ko_code="2119",
             scraped_at="2026-12-05T12:00:00+01:00",
         ),
@@ -117,9 +117,9 @@ def test_prune_caches_drops_old_offers_and_orphans() -> None:
             id="old",
             title="Old",
             detail_url="https://example.com/2",
-            valid_until="2026-10-01",
+            valid_until="2026-12-20",
             html_ko_code="1728",
-            scraped_at="2026-09-15T12:00:00+01:00",
+            scraped_at="2026-12-01T12:00:00+01:00",
         ),
     }
     extractions = {

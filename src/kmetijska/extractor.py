@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -17,6 +18,7 @@ from google.genai import types
 
 from kmetijska.config import (
     DEFAULT_GEMINI_MODEL,
+    DEFAULT_GEMINI_RPM,
     EXTRACTIONS_CACHE_PATH,
     LJUBLJANA_TZ,
     MAX_INLINE_PDF_BYTES,
@@ -32,6 +34,24 @@ from kmetijska.models import (
 from kmetijska.scraper import is_offer_active
 
 logger = logging.getLogger(__name__)
+
+_FATAL_ERROR_TOKENS = ("404", "NOT_FOUND", "401", "403", "API_KEY_INVALID", "UNAUTHENTICATED")
+_TRANSIENT_ERROR_TOKENS = (
+    "429",
+    "RESOURCE_EXHAUSTED",
+    "503",
+    "UNAVAILABLE",
+    "500",
+    "DEADLINE_EXCEEDED",
+    "timed out",
+    "Timeout",
+)
+_DAILY_QUOTA_TOKENS = ("PerDay", "per day", "daily", "GenerateRequestsPerDay")
+_RETRY_DELAY_RE = re.compile(
+    r"(?:retryDelay['\"]?\s*[:=]\s*['\"]?|retry\s+in\s+)(\d+(?:\.\d+)?)s",
+    re.IGNORECASE,
+)
+_DEFAULT_RETRY_BACKOFFS = (20.0, 45.0, 65.0)
 
 EXTRACTION_PROMPT = """\
 Analyze this Slovenian agricultural land offer document (Ponudba za prodajo / zakup
@@ -62,6 +82,65 @@ Rules:
    easement, lease duration, special terms); otherwise null."""
 
 
+class DailyQuotaExhaustedError(RuntimeError):
+    """Raised when Gemini returns a daily free-tier quota exhaustion error."""
+
+
+class RateLimiter:
+    """Thread-safe minimum-interval request pacer for staying under RPM limits."""
+
+    def __init__(self, rpm: float) -> None:
+        self.rpm = rpm
+        self._min_interval = (60.0 / rpm) if rpm and rpm > 0 else 0.0
+        self._lock = threading.Lock()
+        self._next_allowed = 0.0
+
+    def wait(self, stop_event: threading.Event | None = None) -> bool:
+        """Sleep until the next call slot. Returns False if stopped while waiting."""
+        if self._min_interval <= 0:
+            return not (stop_event and stop_event.is_set())
+
+        with self._lock:
+            now = time.monotonic()
+            delay = max(0.0, self._next_allowed - now)
+            self._next_allowed = max(now, self._next_allowed) + self._min_interval
+
+        if delay <= 0:
+            return not (stop_event and stop_event.is_set())
+        if stop_event is not None:
+            return not stop_event.wait(delay)
+        time.sleep(delay)
+        return True
+
+
+def _is_fatal_api_error(error_msg: str) -> bool:
+    return any(token in error_msg for token in _FATAL_ERROR_TOKENS)
+
+
+def _is_transient_error(error_msg: str) -> bool:
+    return any(token in error_msg for token in _TRANSIENT_ERROR_TOKENS)
+
+
+def _is_rate_limit_error(error_msg: str) -> bool:
+    return "429" in error_msg or "RESOURCE_EXHAUSTED" in error_msg
+
+
+def _is_daily_quota_error(error_msg: str) -> bool:
+    return _is_rate_limit_error(error_msg) and any(
+        token in error_msg for token in _DAILY_QUOTA_TOKENS
+    )
+
+
+def _parse_retry_delay(error_msg: str) -> float | None:
+    match = _RETRY_DELAY_RE.search(error_msg)
+    if not match:
+        return None
+    try:
+        return float(match.group(1))
+    except ValueError:
+        return None
+
+
 def load_extractions_cache(
     path: Path = EXTRACTIONS_CACHE_PATH,
 ) -> dict[str, StoredExtraction]:
@@ -70,11 +149,21 @@ def load_extractions_cache(
     with path.open("r", encoding="utf-8") as f:
         raw = json.load(f)
     result: dict[str, StoredExtraction] = {}
+    dropped_stale = 0
     for offer_id, payload in raw.items():
         try:
-            result[str(offer_id)] = StoredExtraction.model_validate(payload)
+            record = StoredExtraction.model_validate(payload)
         except Exception:
             logger.warning("Skipping invalid cached extraction %s", offer_id)
+            continue
+        if record.error and (
+            _is_transient_error(record.error) or _is_fatal_api_error(record.error)
+        ):
+            dropped_stale += 1
+            continue
+        result[str(offer_id)] = record
+    if dropped_stale:
+        logger.info("Dropped %d stale transient/fatal error entries from cache", dropped_stale)
     return result
 
 
@@ -177,13 +266,6 @@ def sanitize_extraction(
     )
 
 
-_FATAL_ERROR_TOKENS = ("404", "NOT_FOUND", "401", "403", "API_KEY_INVALID", "UNAUTHENTICATED")
-
-
-def _is_fatal_api_error(error_msg: str) -> bool:
-    return any(token in error_msg for token in _FATAL_ERROR_TOKENS)
-
-
 def build_gemini_config() -> types.GenerateContentConfig:
     """Build the strict structured-output Gemini generation config."""
     return types.GenerateContentConfig(
@@ -199,7 +281,9 @@ def extract_pdf_bytes_with_gemini(
     pdf_bytes: bytes,
     *,
     model: str = DEFAULT_GEMINI_MODEL,
-    retries: int = 3,
+    retries: int = 4,
+    rate_limiter: RateLimiter | None = None,
+    stop_event: threading.Event | None = None,
 ) -> OfferPdfExtraction:
     """Send raw PDF bytes to Gemini and validate the strict JSON output."""
     if len(pdf_bytes) > MAX_INLINE_PDF_BYTES:
@@ -213,6 +297,11 @@ def extract_pdf_bytes_with_gemini(
 
     last_exc: Exception | None = None
     for attempt in range(retries):
+        if stop_event is not None and stop_event.is_set():
+            raise DailyQuotaExhaustedError("Extraction halted after quota exhaustion")
+        if rate_limiter is not None and not rate_limiter.wait(stop_event):
+            raise DailyQuotaExhaustedError("Extraction halted after quota exhaustion")
+
         try:
             response = client.models.generate_content(
                 model=model,
@@ -225,19 +314,30 @@ def extract_pdf_bytes_with_gemini(
         except Exception as exc:
             last_exc = exc
             msg = str(exc)
-            is_retryable = any(
-                token in msg for token in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500")
-            )
-            if is_retryable and attempt < retries - 1:
-                delay = (2.0 ** (attempt + 1)) * 2
+            if _is_daily_quota_error(msg):
+                logger.warning("Gemini daily quota exhausted: %s", msg[:800])
+                raise DailyQuotaExhaustedError(msg[:800]) from exc
+
+            if _is_transient_error(msg) and attempt < retries - 1:
+                base_delay = _DEFAULT_RETRY_BACKOFFS[
+                    min(attempt, len(_DEFAULT_RETRY_BACKOFFS) - 1)
+                ]
+                parsed_delay = _parse_retry_delay(msg)
+                delay = max(parsed_delay + 2.0, base_delay) if parsed_delay else base_delay
                 logger.warning(
                     "Gemini transient error (attempt %d/%d): %s; sleeping %.1fs",
                     attempt + 1,
                     retries,
-                    msg[:160],
+                    msg[:800],
                     delay,
                 )
-                time.sleep(delay)
+                if stop_event is not None:
+                    if stop_event.wait(delay):
+                        raise DailyQuotaExhaustedError(
+                            "Extraction halted after quota exhaustion"
+                        ) from exc
+                else:
+                    time.sleep(delay)
                 continue
             raise
 
@@ -252,7 +352,8 @@ def extract_new_offers(
     max_extract: int | None = None,
     retry_errors: bool = False,
     model: str = DEFAULT_GEMINI_MODEL,
-    max_workers: int = 4,
+    rpm: float = DEFAULT_GEMINI_RPM,
+    max_workers: int = 2,
     cache_path: Path = EXTRACTIONS_CACHE_PATH,
     genai_client: Any | None = None,
 ) -> dict[str, StoredExtraction]:
@@ -273,10 +374,13 @@ def extract_new_offers(
         pending = pending[:max_extract]
 
     logger.info(
-        "Extraction cache has %d records; %d active offers queued (model=%s)",
+        "Extraction cache has %d records; %d active offers queued "
+        "(model=%s, rpm=%.1f, workers=%d)",
         len(cache),
         len(pending),
         model,
+        rpm,
+        max_workers,
     )
     if not pending:
         return cache
@@ -292,15 +396,25 @@ def extract_new_offers(
 
     succeeded = 0
     failed = 0
+    fatal_errors = 0
     since_checkpoint = 0
+    quota_halted = False
+    stop_event = threading.Event()
+    rate_limiter = RateLimiter(rpm)
 
     with create_http_client(timeout=45.0) as http_client:
-        def _process_one(offer: ScrapedOffer) -> StoredExtraction:
+        def _process_one(offer: ScrapedOffer) -> StoredExtraction | None:
+            if stop_event.is_set():
+                return None
             now_iso = datetime.now(LJUBLJANA_TZ).isoformat(timespec="seconds")
             try:
                 pdf_resp = get_with_retry(http_client, offer.pdf_url)
                 raw_ext = extract_pdf_bytes_with_gemini(
-                    genai_client, pdf_resp.content, model=model
+                    genai_client,
+                    pdf_resp.content,
+                    model=model,
+                    rate_limiter=rate_limiter,
+                    stop_event=stop_event,
                 )
                 clean_ext = sanitize_extraction(raw_ext, offer, ko_reg)
                 return StoredExtraction(
@@ -309,12 +423,23 @@ def extract_new_offers(
                     model=model,
                     data=clean_ext,
                 )
-            except Exception as exc:
+            except DailyQuotaExhaustedError as exc:
+                stop_event.set()
                 return StoredExtraction(
                     offer_id=offer.id,
                     extracted_at=now_iso,
                     model=model,
-                    error=str(exc)[:300],
+                    error=f"QUOTA_HALT: {str(exc)[:780]}",
+                )
+            except Exception as exc:
+                err_msg = str(exc)[:800]
+                if _is_rate_limit_error(err_msg):
+                    stop_event.set()
+                return StoredExtraction(
+                    offer_id=offer.id,
+                    extracted_at=now_iso,
+                    model=model,
+                    error=err_msg,
                 )
 
         try:
@@ -322,8 +447,26 @@ def extract_new_offers(
                 future_map = {pool.submit(_process_one, o): o for o in pending}
                 for done_idx, future in enumerate(as_completed(future_map), 1):
                     record = future.result()
+                    if record is None:
+                        continue
                     if record.error:
+                        if record.error.startswith("QUOTA_HALT:"):
+                            quota_halted = True
+                            logger.warning(
+                                "[%d/%d] Stopping extraction early (quota exhausted on %s): %s",
+                                done_idx,
+                                len(pending),
+                                record.offer_id,
+                                record.error[len("QUOTA_HALT: ") :],
+                            )
+                            continue
+
                         failed += 1
+                        if _is_fatal_api_error(record.error):
+                            fatal_errors += 1
+                        elif _is_rate_limit_error(record.error):
+                            quota_halted = True
+
                         logger.warning(
                             "[%d/%d] Extraction failed for %s: %s",
                             done_idx,
@@ -331,7 +474,10 @@ def extract_new_offers(
                             record.offer_id,
                             record.error,
                         )
-                        if not _is_fatal_api_error(record.error):
+                        if not (
+                            _is_fatal_api_error(record.error)
+                            or _is_transient_error(record.error)
+                        ):
                             cache[record.offer_id] = record
                             since_checkpoint += 1
                     else:
@@ -354,12 +500,20 @@ def extract_new_offers(
         finally:
             save_extractions_cache(cache, cache_path)
 
-    logger.info(
-        "Extraction complete: %d succeeded, %d failed (cache total: %d)",
-        succeeded,
-        failed,
-        len(cache),
-    )
-    if pending and succeeded == 0 and failed > 0:
+    if quota_halted:
+        logger.warning(
+            "Extraction stopped early due to Gemini quota/rate limit after %d succeeded, "
+            "%d failed; progress saved so remaining offers retry next run.",
+            succeeded,
+            failed,
+        )
+    else:
+        logger.info(
+            "Extraction complete: %d succeeded, %d failed (cache total: %d)",
+            succeeded,
+            failed,
+            len(cache),
+        )
+    if pending and succeeded == 0 and fatal_errors > 0:
         raise RuntimeError(f"All {failed} PDF extractions failed")
     return cache
