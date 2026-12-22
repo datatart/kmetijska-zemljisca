@@ -1,22 +1,40 @@
 [project]
-name = "obcinski-razpisi"
-version = "1.0.0"
+name = "kmetijska-zemljisca"
+version = "2.0.0"
 description = "Samodejno posodobljen pregled ponudb za kmetijska zemljišča iz e-Uprava oglasne deske"
 requires-python = ">=3.11"
 dependencies = [
-    "requests>=2.31.0",
+    "httpx>=0.27.0",
     "beautifulsoup4>=4.12.0",
     "lxml>=5.0.0",
-    "pytesseract>=0.3.10",
-    "pdf2image>=1.17.0",
-    "Pillow>=10.0.0",
+    "pydantic>=2.9.0",
+    "google-genai>=1.0.0",
+    "python-dotenv>=1.0.0",
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
-    "pytest>=7.4.0",
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
 ]
+
+[project.scripts]
+kmetijska = "kmetijska.cli:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kmetijska"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

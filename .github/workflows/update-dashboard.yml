@@ -2,68 +2,58 @@ name: Update Dashboard
 
 on:
   schedule:
-    # Run every day at 6:00 AM UTC (7:00 AM CET, 8:00 AM CEST)
+    # Run daily at 06:00 UTC (07:00 CET / 08:00 CEST)
     - cron: '0 6 * * *'
-  workflow_dispatch:  # Allow manual trigger
-  push:
-    branches:
-      - main
-    paths:
-      - 'scrape_fresh_dashboard.py'
-      - 'generate_fresh_dashboard.py'
-      - '.github/workflows/update-dashboard.yml'
+  workflow_dispatch:
+    inputs:
+      max_extract:
+        description: 'Maximum number of new PDFs to extract with Gemini in this run'
+        required: false
+        default: '100'
+        type: string
+
+concurrency:
+  group: update-dashboard
+  cancel-in-progress: false
 
 jobs:
   update:
     runs-on: ubuntu-latest
-
     permissions:
       contents: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "latest"
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y tesseract-ocr tesseract-ocr-slv poppler-utils
+          enable-cache: true
 
       - name: Install Python dependencies
-        run: uv pip install --system requests beautifulsoup4 lxml pytesseract pdf2image Pillow
+        run: uv sync --frozen --no-dev
 
-      - name: Create data directory
-        run: mkdir -p data
+      - name: Run scrape, extract, GURS enrichment, and publish
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::warning::GEMINI_API_KEY secret is not set; skipping PDF extraction."
+            uv run kmetijska run --skip-extract
+          else
+            uv run kmetijska run --max-extract "${{ inputs.max_extract || '100' }}"
+          fi
 
-      - name: Scrape fresh data
-        run: python scrape_fresh_dashboard.py
-
-      - name: Process new offers with OCR
-        run: python process_new_offers.py
-        continue-on-error: true
-
-      - name: Generate dashboard
-        run: python generate_fresh_dashboard.py
-
-      - name: Copy to index.html for hosting
-        run: cp fresh_agricultural_dashboard.html index.html
-
-      - name: Configure Git
+      - name: Commit and push updated data
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-
-      - name: Commit and push changes
-        run: |
-          git add index.html fresh_agricultural_dashboard.html data/fresh_agricultural_offers.json data/extraction_results.json data/processed_offers.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "🤖 Update dashboard data - $(date +'%Y-%m-%d %H:%M:%S')" && git pull --rebase origin main && git push)
+          git add data/active_offers.json data/offers_cache.json data/extractions_cache.json data/geometries_cache.json
+          if git diff --staged --quiet; then
+            echo "No data changes to commit."
+          else
+            git commit -m "chore: update offers data ($(date -u +'%Y-%m-%d'))"
+            git pull --rebase origin main
+            git push
+          fi

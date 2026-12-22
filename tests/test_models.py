@@ -1,0 +1,128 @@
+"""Tests for Pydantic extraction schemas, sanitization, and Gemini config compatibility."""
+
+from __future__ import annotations
+
+import json
+
+from kmetijska.extractor import (
+    build_gemini_config,
+    extract_pdf_bytes_with_gemini,
+    sanitize_extraction,
+)
+from kmetijska.ko import KoRegistry
+from kmetijska.models import (
+    ExtractedParcel,
+    OfferPdfExtraction,
+    OfferType,
+    ScrapedOffer,
+)
+
+
+def _sample_offer() -> ScrapedOffer:
+    return ScrapedOffer(
+        id="9725967",
+        title="Ponudba za kmetijsko zemljišče št. 330-824/2026-6218-5",
+        detail_url="https://e-uprava.gov.si/si/e-uprava/oglasnadeska/podrobnosti-objave.html?id=9725967",
+        notice_number="330-824/2026-6218-5",
+        institution="Upravna enota Kranj",
+        published_date="2026-12-07",
+        valid_until="2026-12-22",
+        pdf_url="https://e-uprava.gov.si/.download/oglasna/datoteka?file=1&disposition=attachment",
+        html_ko_code="2119",
+        html_ko_name="ŠENČUR",
+        scraped_at="2026-12-22T15:00:00+01:00",
+    )
+
+
+def test_gemini_config_validates_with_schema() -> None:
+    cfg = build_gemini_config()
+    assert cfg.response_mime_type == "application/json"
+    assert cfg.response_schema is OfferPdfExtraction
+    assert cfg.temperature == 0.0
+    schema = OfferPdfExtraction.model_json_schema()
+    assert "offer_type" in schema["properties"]
+    assert "parcels" in schema["properties"]
+
+
+def test_sanitize_extraction_cleans_parcels_and_resolves_ko() -> None:
+    ko_reg = KoRegistry({"2119": "ŠENČUR", "1728": "LJUBLJANA MESTO"})
+    raw = OfferPdfExtraction(
+        offer_type=OfferType.PRODAJA,
+        total_price_eur=21000.0,
+        total_area_m2=5000,
+        buyer_known=False,
+        parcels=[
+            # Inherits html_ko_code when missing in PDF parcel
+            ExtractedParcel(
+                parcel_number=" 1234 / 5 ",
+                share="1 / 2",
+                area_m2=5000,
+                price_eur=21000.0,
+                land_use=" njiva ",
+            ),
+            # Duplicate should be removed
+            ExtractedParcel(
+                ko_code="2119",
+                parcel_number="1234/5",
+                share="1/2",
+                area_m2=5000,
+            ),
+            # Notice-number/year garbage should be dropped
+            ExtractedParcel(parcel_number="824/2026", share="1/1"),
+            ExtractedParcel(parcel_number="18/2025", share="1/1"),
+            # Accent-insensitive KO lookup
+            ExtractedParcel(ko_name="Sencur", parcel_number="842", share="1/1", area_m2=-10),
+            # Stray 1/1 share with no area alongside real parcels should be dropped
+            ExtractedParcel(parcel_number="1/1", share="1/1"),
+        ],
+        notes=" Brez služnosti ",
+    )
+
+    clean = sanitize_extraction(raw, _sample_offer(), ko_reg)
+    assert clean.total_price_eur == 21000.0
+    assert clean.notes == "Brez služnosti"
+    assert [(p.ko_code, p.ko_name, p.parcel_number, p.share, p.area_m2) for p in clean.parcels] == [
+        ("2119", "ŠENČUR", "1234/5", "1/2", 5000),
+        ("2119", "ŠENČUR", "842", "1/1", None),
+    ]
+
+
+def test_extract_pdf_bytes_with_mock_gemini() -> None:
+    class _FakeResponse:
+        text = json.dumps(
+            {
+                "offer_type": "prodaja",
+                "total_price_eur": 15500.5,
+                "total_area_m2": 3200,
+                "buyer_known": True,
+                "parcels": [
+                    {
+                        "ko_code": "2119",
+                        "ko_name": "ŠENČUR",
+                        "parcel_number": "456/2",
+                        "share": "1/1",
+                        "area_m2": 3200,
+                        "price_eur": 15500.5,
+                        "land_use": "travnik",
+                    }
+                ],
+                "notes": None,
+            }
+        )
+
+    class _FakeModels:
+        def generate_content(self, *, model, contents, config):
+            assert model == "gemini-2.5-flash"
+            assert config.response_schema is OfferPdfExtraction
+            assert len(contents) == 2
+            return _FakeResponse()
+
+    class _FakeClient:
+        models = _FakeModels()
+
+    result = extract_pdf_bytes_with_gemini(_FakeClient(), b"%PDF-1.4 fake")
+    assert result.offer_type == OfferType.PRODAJA
+    assert result.total_price_eur == 15500.5
+    assert result.buyer_known is True
+    assert len(result.parcels) == 1
+    assert result.parcels[0].parcel_number == "456/2"
