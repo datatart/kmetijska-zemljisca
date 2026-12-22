@@ -58,6 +58,15 @@ def _iter_lon_lat_pairs(coords: Any):
 
 def geometry_centroid_lat_lon(geometry: dict[str, Any] | None) -> list[float] | None:
     """Compute [lat, lon] bounding-box center for a GeoJSON geometry."""
+    bbox = geometry_bbox(geometry)
+    if bbox is None:
+        return None
+    min_lng, min_lat, max_lng, max_lat = bbox
+    return [round((min_lat + max_lat) / 2, 6), round((min_lng + max_lng) / 2, 6)]
+
+
+def geometry_bbox(geometry: dict[str, Any] | None) -> list[float] | None:
+    """Compute RFC 7946 [min_lng, min_lat, max_lng, max_lat] bbox for a GeoJSON geometry."""
     if not geometry or "coordinates" not in geometry:
         return None
     lons: list[float] = []
@@ -67,7 +76,12 @@ def geometry_centroid_lat_lon(geometry: dict[str, Any] | None) -> list[float] | 
         lats.append(lat)
     if not lons:
         return None
-    return [round((min(lats) + max(lats)) / 2, 6), round((min(lons) + max(lons)) / 2, 6)]
+    return [
+        round(min(lons), 6),
+        round(min(lats), 6),
+        round(max(lons), 6),
+        round(max(lats), 6),
+    ]
 
 
 def build_cql_filter(ko_code: str, parcel_numbers: list[str]) -> str:

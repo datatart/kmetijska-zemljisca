@@ -9,8 +9,18 @@ Samodejno posodobljen pregled aktivnih ponudb za prodajo in zakup kmetijskih zem
 1. **Scraper (`src/kmetijska/scraper.py`)**: prebere e-Uprava RSS feed in **inkrementalno** (vzpor. `httpx`) prenese samo nove/nepopolne podrobnosti objav z brskalniškimi HTTP glavami (prepreči HTTP 407 na `*.gov.si`).
 2. **Gemini ekstrakcija (`src/kmetijska/extractor.py`)**: pošlje nove skenirane PDF-je neposredno v **Gemini 3.5 Flash-Lite** s strogim Pydantic JSON schema (`OfferPdfExtraction`) – brez Tesseracta in krhkih regexov. Vključuje omejevanje hitrosti za brezplačni paket (`--rpm 10`), samodejno ustavitev ob dnevni kvoti ter kontrolne točke (`data/extractions_cache.json`).
 3. **GURS kataster (`src/kmetijska/gurs.py`)**: skupinske (`KO_ID = ... AND ST_PARCELE IN (...)`) poizvedbe na uradni GURS OGC Features API, ki potrdijo parcele, dodajo uradno površino (`POVRSINA`) in zaokrožene GeoJSON poligone ter centroide.
-4. **Publisher (`src/kmetijska/publisher.py`)**: sestavi kompakten `data/active_offers.json` (samo aktivne ponudbe) in počisti potekle vnose (>1 dan po poteku) iz cache datotek.
-5. **Frontend (`index.html`, `assets/`)**: statična stran brez build koraka – tabela z razvrščanjem, filtri (UE, vrsta, cena, površina, *skrij kupec znan*, iskanje) ter interaktivni zemljevid Slovenije s slojem **GURS Ortofoto (DOF025)**.
+4. **Publisher (`src/kmetijska/publisher.py`)**: zgradi verzionirane statične API datoteke v `api/v1/` (`meta.json`, `offers.json`, `parcels.geojson`) za spletno stran in mobilno aplikacijo **mojgrunt.si** ter počisti potekle vnose (>1 dan po poteku) iz cache datotek.
+5. **Frontend (`index.html`, `assets/`)**: statična stran brez build koraka – tabela z razvrščanjem, filtri (UE, vrsta, cena, površina, *skrij kupec znan*, iskanje) ter interaktivni zemljevid Slovenije s slojem **GURS Ortofoto (DOF025)** in *lazy* nalaganjem poligonov.
+
+## Mobilni / javni API (`api/v1`)
+
+Statične datoteke s CORS (`*`), `ETag` in `gzip` kompresijo (primerno za `mojgrunt.si`):
+
+- **Meta / sinhronizacija:** `https://kmetijska-zemljisca.datatart.com/api/v1/meta.json` (`schema_version`, `generated_at`, `data_hash`, `stats`, `endpoints`)
+- **Seznam ponudb (brez poligonov):** `https://kmetijska-zemljisca.datatart.com/api/v1/offers.json` (eksplicitna `lat`, `lng`, `bbox` `[min_lng, min_lat, max_lng, max_lat]`, parcele s `key` in uradnim GURS `eid`)
+- **Poligoni parcel (RFC 7946 GeoJSON):** `https://kmetijska-zemljisca.datatart.com/api/v1/parcels.geojson` (`FeatureCollection` za MapLibre / MapKit / Google Maps / Leaflet; povezava prek `properties.parcel_key` = `parcel.key` ali `properties.offer_id`)
+
+Priporočen tok na mobilnih napravah: najprej preverite `meta.json` (`data_hash` ali `ETag`), šele ob spremembi prenesite `offers.json` ter po potrebi `parcels.geojson`.
 
 ## Nastavitev `GEMINI_API_KEY`
 

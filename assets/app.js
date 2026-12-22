@@ -2,7 +2,8 @@
     "use strict";
 
     const STORAGE_UE_KEY = "kmetijska_selected_ue_v2";
-    const DATA_URL = "data/active_offers.json";
+    const OFFERS_URL = "api/v1/offers.json";
+    const PARCELS_GEOJSON_URL = "api/v1/parcels.geojson";
     const SLOVENIA_CENTER = [46.1512, 14.9955];
 
     const state = {
@@ -14,6 +15,8 @@
         sortKey: "published_date",
         sortDir: "desc",
         detailMaps: new Map(),
+        geometriesByKey: null,
+        geometriesPromise: null,
         overviewMap: null,
         overviewCluster: null,
     };
@@ -367,8 +370,8 @@
         const detailHref = safeUrl(offer.detail_url);
         const pdfHref = safeUrl(offer.pdf_url);
         const gmapsHref =
-            offer.centroid && offer.centroid.length === 2
-                ? `https://www.google.com/maps?q=${encodeURIComponent(`${offer.centroid[0]},${offer.centroid[1]}`)}`
+            typeof offer.lat === "number" && typeof offer.lng === "number"
+                ? `https://www.google.com/maps?q=${encodeURIComponent(`${offer.lat},${offer.lng}`)}`
                 : "";
 
         const mapPanel = offer.has_map
@@ -404,10 +407,49 @@
         </div>`;
     }
 
-    function initDetailMap(offer) {
+    async function ensureParcelGeometries() {
+        if (state.geometriesByKey) return state.geometriesByKey;
+        if (!state.geometriesPromise) {
+            state.geometriesPromise = fetch(PARCELS_GEOJSON_URL, { cache: "no-store" })
+                .then((resp) => {
+                    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                    return resp.json();
+                })
+                .then((fc) => {
+                    const map = new Map();
+                    for (const feat of fc.features || []) {
+                        const key = feat && feat.properties && feat.properties.parcel_key;
+                        if (key && feat.geometry) {
+                            map.set(key, feat.geometry);
+                        }
+                    }
+                    state.geometriesByKey = map;
+                    return map;
+                })
+                .catch((err) => {
+                    state.geometriesPromise = null;
+                    throw err;
+                });
+        }
+        return state.geometriesPromise;
+    }
+
+    async function initDetailMap(offer) {
         if (!offer.has_map) return;
         const container = document.getElementById(`detail-map-${offer.id}`);
         if (!container) return;
+
+        let geometriesByKey;
+        try {
+            geometriesByKey = await ensureParcelGeometries();
+        } catch (err) {
+            if (state.expandedId === offer.id && container.isConnected) {
+                container.textContent = `Napaka pri nalaganju geometrij (${err.message}).`;
+            }
+            return;
+        }
+        // User may have collapsed or switched rows while GeoJSON was loading.
+        if (state.expandedId !== offer.id || !container.isConnected) return;
 
         const { osm, dof } = buildBaseLayers();
         const map = L.map(container, { layers: [osm] });
@@ -415,8 +457,9 @@
 
         const group = L.featureGroup().addTo(map);
         for (const p of offer.parcels || []) {
-            if (!p.geometry) continue;
-            const layer = L.geoJSON(p.geometry, {
+            const geometry = p.key ? geometriesByKey.get(p.key) : null;
+            if (!geometry) continue;
+            const layer = L.geoJSON(geometry, {
                 style: {
                     color: "#166534",
                     weight: 2,
@@ -438,6 +481,17 @@
 
         if (group.getLayers().length > 0) {
             map.fitBounds(group.getBounds(), { padding: [24, 24], maxZoom: 18 });
+        } else if (Array.isArray(offer.bbox) && offer.bbox.length === 4) {
+            const [minLng, minLat, maxLng, maxLat] = offer.bbox;
+            map.fitBounds(
+                [
+                    [minLat, minLng],
+                    [maxLat, maxLng],
+                ],
+                { padding: [24, 24], maxZoom: 18 }
+            );
+        } else if (typeof offer.lat === "number" && typeof offer.lng === "number") {
+            map.setView([offer.lat, offer.lng], 15);
         } else {
             map.setView(SLOVENIA_CENTER, 8);
         }
@@ -515,12 +569,12 @@
         cluster.clearLayers();
 
         const withCoords = state.filtered.filter(
-            (o) => Array.isArray(o.centroid) && o.centroid.length === 2
+            (o) => typeof o.lat === "number" && typeof o.lng === "number"
         );
         el.mapCount.textContent = String(withCoords.length);
 
         for (const o of withCoords) {
-            const marker = L.marker([o.centroid[0], o.centroid[1]]);
+            const marker = L.marker([o.lat, o.lng]);
             const pdfHref = safeUrl(o.pdf_url);
             const detailHref = safeUrl(o.detail_url);
             const popup = `<div class="popup-content">
@@ -697,7 +751,7 @@
         bindEvents();
 
         try {
-            const resp = await fetch(DATA_URL, { cache: "no-store" });
+            const resp = await fetch(OFFERS_URL, { cache: "no-store" });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const payload = await resp.json();
 

@@ -11,7 +11,12 @@ OFFICIAL_KO_PATH = DATA_DIR / "official_ko_list.json"
 OFFERS_CACHE_PATH = DATA_DIR / "offers_cache.json"
 EXTRACTIONS_CACHE_PATH = DATA_DIR / "extractions_cache.json"
 GEOMETRIES_CACHE_PATH = DATA_DIR / "geometries_cache.json"
-ACTIVE_OFFERS_PATH = DATA_DIR / "active_offers.json"
+
+API_SCHEMA_VERSION = 1
+API_V1_DIR = Path("api/v1")
+API_META_PATH = API_V1_DIR / "meta.json"
+API_OFFERS_PATH = API_V1_DIR / "offers.json"
+API_PARCELS_GEOJSON_PATH = API_V1_DIR / "parcels.geojson"
 
 RSS_URL = (
     "https://e-uprava.gov.si/rss/?generatorName=oglasnaDeska"

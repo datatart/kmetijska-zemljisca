@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     p_extract.add_argument("--max-workers", type=int, default=2, help="Concurrent worker threads")
 
     sub.add_parser("geometries", help="Fetch missing parcel geometries from GURS OGC API")
-    sub.add_parser("publish", help="Generate data/active_offers.json and prune expired caches")
+    sub.add_parser("publish", help="Generate api/v1/ endpoints and prune expired caches")
 
     p_run = sub.add_parser(
         "run",

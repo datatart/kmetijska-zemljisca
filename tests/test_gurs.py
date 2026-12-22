@@ -7,6 +7,7 @@ import pytest
 from kmetijska.gurs import (
     build_cql_filter,
     fetch_parcel_batch,
+    geometry_bbox,
     geometry_centroid_lat_lon,
     round_coords,
 )
@@ -24,8 +25,9 @@ def test_round_coords_and_centroid() -> None:
     coords = [[[14.5090630612, 46.0501751234], [14.5100630612, 46.0521751234]]]
     rounded = round_coords(coords, 6)
     assert rounded == [[[14.509063, 46.050175], [14.510063, 46.052175]]]
-    centroid = geometry_centroid_lat_lon({"type": "Polygon", "coordinates": rounded})
-    assert centroid == [46.051175, 14.509563]
+    geom = {"type": "Polygon", "coordinates": rounded}
+    assert geometry_bbox(geom) == [14.509063, 46.050175, 14.510063, 46.052175]
+    assert geometry_centroid_lat_lon(geom) == [46.051175, 14.509563]
 
 
 def test_fetch_parcel_batch_caches_found_and_missing() -> None:
