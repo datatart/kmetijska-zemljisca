@@ -33,7 +33,7 @@ BROWSER_HEADERS: dict[str, str] = {
     "Accept-Language": "sl-SI,sl;q=0.9,en;q=0.8",
 }
 
-DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 MAX_INLINE_PDF_BYTES = 19 * 1024 * 1024  # Gemini inline Part limit is 20 MB
 
 LJUBLJANA_TZ = ZoneInfo("Europe/Ljubljana")

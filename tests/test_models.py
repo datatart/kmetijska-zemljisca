@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 
+from google.genai import types
+
 from kmetijska.extractor import (
+    _is_fatal_api_error,
     build_gemini_config,
     extract_pdf_bytes_with_gemini,
     sanitize_extraction,
@@ -39,6 +42,8 @@ def test_gemini_config_validates_with_schema() -> None:
     assert cfg.response_mime_type == "application/json"
     assert cfg.response_schema is OfferPdfExtraction
     assert cfg.temperature == 0.0
+    assert cfg.thinking_config is not None
+    assert cfg.thinking_config.thinking_level == types.ThinkingLevel.MINIMAL
     schema = OfferPdfExtraction.model_json_schema()
     assert "offer_type" in schema["properties"]
     assert "parcels" in schema["properties"]
@@ -112,7 +117,7 @@ def test_extract_pdf_bytes_with_mock_gemini() -> None:
 
     class _FakeModels:
         def generate_content(self, *, model, contents, config):
-            assert model == "gemini-2.5-flash"
+            assert model == "gemini-3.5-flash-lite"
             assert config.response_schema is OfferPdfExtraction
             assert len(contents) == 2
             return _FakeResponse()
@@ -126,3 +131,11 @@ def test_extract_pdf_bytes_with_mock_gemini() -> None:
     assert result.buyer_known is True
     assert len(result.parcels) == 1
     assert result.parcels[0].parcel_number == "456/2"
+
+
+def test_is_fatal_api_error() -> None:
+    assert _is_fatal_api_error("404 NOT_FOUND: model unavailable") is True
+    assert _is_fatal_api_error("403 PERMISSION_DENIED") is True
+    assert _is_fatal_api_error("API_KEY_INVALID") is True
+    assert _is_fatal_api_error("429 RESOURCE_EXHAUSTED") is False
+    assert _is_fatal_api_error("PDF exceeds inline limit") is False

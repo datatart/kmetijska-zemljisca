@@ -7,7 +7,7 @@ Samodejno posodobljen pregled aktivnih ponudb za prodajo in zakup kmetijskih zem
 ## Arhitektura
 
 1. **Scraper (`src/kmetijska/scraper.py`)**: prebere e-Uprava RSS feed in **inkrementalno** (vzpor. `httpx`) prenese samo nove/nepopolne podrobnosti objav z brskalniškimi HTTP glavami (prepreči HTTP 407 na `*.gov.si`).
-2. **Gemini ekstrakcija (`src/kmetijska/extractor.py`)**: pošlje nove skenirane PDF-je neposredno v **Gemini 2.5 Flash** s strogim Pydantic JSON schema (`OfferPdfExtraction`) – brez Tesseracta in krhkih regexov. Izvleče vrsto ponudbe, skupno ceno, površino, status *kupec je znan*, vse parcele in KO kode ter shranjuje kontrolne točke (`data/extractions_cache.json`).
+2. **Gemini ekstrakcija (`src/kmetijska/extractor.py`)**: pošlje nove skenirane PDF-je neposredno v **Gemini 3.5 Flash-Lite** s strogim Pydantic JSON schema (`OfferPdfExtraction`) – brez Tesseracta in krhkih regexov. Izvleče vrsto ponudbe, skupno ceno, površino, status *kupec je znan*, vse parcele in KO kode ter shranjuje kontrolne točke (`data/extractions_cache.json`).
 3. **GURS kataster (`src/kmetijska/gurs.py`)**: skupinske (`KO_ID = ... AND ST_PARCELE IN (...)`) poizvedbe na uradni GURS OGC Features API, ki potrdijo parcele, dodajo uradno površino (`POVRSINA`) in zaokrožene GeoJSON poligone ter centroide.
 4. **Publisher (`src/kmetijska/publisher.py`)**: sestavi kompakten `data/active_offers.json` (samo aktivne ponudbe) in počisti potekle vnose iz cache datotek.
 5. **Frontend (`index.html`, `assets/`)**: statična stran brez build koraka – tabela z razvrščanjem, filtri (UE, vrsta, cena, površina, *skrij kupec znan*, iskanje) ter interaktivni zemljevid Slovenije s slojem **GURS Ortofoto (DOF025)**.

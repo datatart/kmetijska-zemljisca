@@ -1,4 +1,4 @@
-"""Structured PDF extraction via Gemini 2.5 Flash."""
+"""Structured PDF extraction via Gemini 3.5 Flash-Lite."""
 
 from __future__ import annotations
 
@@ -177,13 +177,20 @@ def sanitize_extraction(
     )
 
 
+_FATAL_ERROR_TOKENS = ("404", "NOT_FOUND", "401", "403", "API_KEY_INVALID", "UNAUTHENTICATED")
+
+
+def _is_fatal_api_error(error_msg: str) -> bool:
+    return any(token in error_msg for token in _FATAL_ERROR_TOKENS)
+
+
 def build_gemini_config() -> types.GenerateContentConfig:
     """Build the strict structured-output Gemini generation config."""
     return types.GenerateContentConfig(
         response_mime_type="application/json",
         response_schema=OfferPdfExtraction,
         temperature=0.0,
-        thinking_config=types.ThinkingConfig(thinking_budget=0),
+        thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL),
     )
 
 
@@ -315,8 +322,6 @@ def extract_new_offers(
                 future_map = {pool.submit(_process_one, o): o for o in pending}
                 for done_idx, future in enumerate(as_completed(future_map), 1):
                     record = future.result()
-                    cache[record.offer_id] = record
-                    since_checkpoint += 1
                     if record.error:
                         failed += 1
                         logger.warning(
@@ -326,7 +331,12 @@ def extract_new_offers(
                             record.offer_id,
                             record.error,
                         )
+                        if not _is_fatal_api_error(record.error):
+                            cache[record.offer_id] = record
+                            since_checkpoint += 1
                     else:
+                        cache[record.offer_id] = record
+                        since_checkpoint += 1
                         succeeded += 1
                         price = record.data.total_price_eur if record.data else None
                         n_parcels = len(record.data.parcels) if record.data else 0
@@ -350,4 +360,6 @@ def extract_new_offers(
         failed,
         len(cache),
     )
+    if pending and succeeded == 0 and failed > 0:
+        raise RuntimeError(f"All {failed} PDF extractions failed")
     return cache
