@@ -449,15 +449,10 @@ body {
     background: #f0f7f1;
 }
 
-.doc-link {
-    color: #1d4ed8;
-    text-decoration: none;
+.doc-number {
     font-weight: 600;
+    color: var(--text);
     white-space: nowrap;
-}
-
-.doc-link:hover {
-    text-decoration: underline;
 }
 
 .expand-btn {

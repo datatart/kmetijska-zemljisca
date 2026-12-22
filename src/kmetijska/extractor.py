@@ -51,7 +51,8 @@ _RETRY_DELAY_RE = re.compile(
     r"(?:retryDelay['\"]?\s*[:=]\s*['\"]?|retry\s+in\s+)(\d+(?:\.\d+)?)s",
     re.IGNORECASE,
 )
-_DEFAULT_RETRY_BACKOFFS = (20.0, 45.0, 65.0)
+_RATE_LIMIT_BACKOFFS = (20.0, 45.0, 65.0)
+_TRANSIENT_BACKOFFS = (5.0, 12.0, 25.0)
 
 EXTRACTION_PROMPT = """\
 Analyze this Slovenian agricultural land offer document (Ponudba za prodajo / zakup
@@ -319,9 +320,10 @@ def extract_pdf_bytes_with_gemini(
                 raise DailyQuotaExhaustedError(msg[:800]) from exc
 
             if _is_transient_error(msg) and attempt < retries - 1:
-                base_delay = _DEFAULT_RETRY_BACKOFFS[
-                    min(attempt, len(_DEFAULT_RETRY_BACKOFFS) - 1)
-                ]
+                backoffs = (
+                    _RATE_LIMIT_BACKOFFS if _is_rate_limit_error(msg) else _TRANSIENT_BACKOFFS
+                )
+                base_delay = backoffs[min(attempt, len(backoffs) - 1)]
                 parsed_delay = _parse_retry_delay(msg)
                 delay = max(parsed_delay + 2.0, base_delay) if parsed_delay else base_delay
                 logger.warning(

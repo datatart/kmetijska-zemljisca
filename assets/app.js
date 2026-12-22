@@ -457,7 +457,6 @@
         const parts = [];
         for (const offer of state.filtered) {
             const isExpanded = state.expandedId === offer.id;
-            const detailHref = safeUrl(offer.detail_url);
             const pdfHref = safeUrl(offer.pdf_url);
             const buyerChip =
                 offer.buyer_known === true ? '<span class="badge badge-buyer">Kupec znan</span>' : "";
@@ -466,9 +465,7 @@
             parts.push(
                 `<tr class="offer-row ${isExpanded ? "expanded" : ""}" data-offer-id="${escapeHtml(offer.id)}">
                     <td><span class="expand-btn" aria-hidden="true">${offer.has_map ? "🗺" : "▶"}</span></td>
-                    <td class="no-row-toggle">
-                        ${detailHref ? `<a class="doc-link" href="${escapeHtml(detailHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(offer.notice_number)}</a>` : escapeHtml(offer.notice_number)}
-                    </td>
+                    <td><span class="doc-number">${escapeHtml(offer.notice_number)}</span></td>
                     <td>${escapeHtml(offer.ue || "–")}</td>
                     <td>${escapeHtml(koDisplay(offer))}</td>
                     <td>${offerTypeBadge(offer.offer_type)}${buyerChip}</td>
@@ -661,7 +658,7 @@
         });
 
         el.offersBody.addEventListener("click", (e) => {
-            if (e.target.closest(".no-row-toggle") || e.target.closest("a")) return;
+            if (e.target.closest(".btn-pdf")) return;
             const row = e.target.closest(".offer-row");
             if (!row) return;
             const id = row.getAttribute("data-offer-id");
